@@ -33,6 +33,7 @@ build/
 # Build artifacts
 MotionPI_Report_Mac.zip
 MotionPI_Report_Mac_Intel.zip
+MotionPI_Report_Windows.zip
 
 # Generated reports
 daily_report_24h.png
