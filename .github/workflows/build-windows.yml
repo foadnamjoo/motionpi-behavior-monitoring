@@ -1,0 +1,48 @@
+name: Build Windows app
+
+# Runs on pushes that touch the app or build files, or manually:
+# GitHub → Actions → "Build Windows app" → Run workflow.
+# Download MotionPI_Report_Windows.zip from the run's Artifacts section.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-windows.yml'
+      - 'MotionPI_Report_win.spec'
+      - 'requirements*.txt'
+      - '*.py'
+      - 'report_app.html'
+      - 'help.html'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-build.txt
+
+      - name: Build with PyInstaller
+        run: pyinstaller --clean MotionPI_Report_win.spec
+
+      - name: Add config template and README
+        run: |
+          Copy-Item env.dist dist/config.env
+          Copy-Item README_for_zip.txt dist/README.txt
+
+      - name: Create zip
+        run: Compress-Archive -Path "dist/MotionPI Report.exe", "dist/config.env", "dist/README.txt" -DestinationPath MotionPI_Report_Windows.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotionPI_Report_Windows
+          path: MotionPI_Report_Windows.zip

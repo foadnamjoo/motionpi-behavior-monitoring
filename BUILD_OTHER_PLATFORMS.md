@@ -40,6 +40,18 @@ This works on any Mac (Intel or Apple Silicon) and avoids the “bad CPU type”
 
 ## Windows (e.g. lab Dell laptop)
 
+### Option A: Build automatically with GitHub Actions (no Windows machine needed)
+
+The repo includes `.github/workflows/build-windows.yml`, which builds the exe on a
+GitHub-hosted Windows runner:
+
+1. Push the repo to GitHub (already set up: `origin`).
+2. On GitHub: **Actions → Build Windows app → Run workflow**.
+3. When the run finishes, download **MotionPI_Report_Windows.zip** from the run's
+   **Artifacts** section and send it to the user.
+
+### Option B: Build on a Windows machine
+
 Build **on a Windows machine** (the Dell or any Windows PC):
 
 1. Install Python 3 from [python.org](https://www.python.org/downloads/) (add to PATH).

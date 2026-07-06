@@ -2,3 +2,4 @@ pymongo>=4.6.0
 python-dotenv>=1.0.0
 matplotlib>=3.5.0
 flask>=2.0.0
+tzdata>=2023.3; sys_platform == "win32"
