@@ -49,3 +49,4 @@ report_*.csv
 *.swp
 *.swo
 .ipynb_checkpoints/
+_old_builds/

@@ -171,6 +171,7 @@
         <li><strong>Red flag count</strong> — High or repeated 1h+ low wristband battery (9AM–10PM) suggests the wristband is not being charged.</li>
         <li><strong>Battery alert counts</strong> — Many “below 20%” or “below 10%” records indicate charging is being ignored.</li>
         <li><strong>Little or no data</strong> — Rows with 0 or very low counts (yellow in the table) may indicate a non-collector or device issues.</li>
+        <li><strong>Expected participants with no data</strong> — If <code>config.env</code> has an <code>EXPECTED_IDS</code> line (the roster), every participant on it is listed. One with nothing from the selected data sources in the time range shows as a row of zeros and is named at the top of the results; with all sources ticked, that means the phone sent nothing at all. Without that line, such a participant has no row at all. IDs on the <code>EXCLUDE_IDS</code> line (test phones) are left out of every table, chart and summary of this app; the top of the results names them. Both lines are read when the app starts. When the roster is in effect, the top of the results says how many participants are expected.</li>
         <li><strong>Wristband disconnects</strong> — Frequent disconnects can mean pairing problems or the participant removing the device.</li>
         <li><strong>Data collection disabled</strong> — Count of times collection was turned off; high count may reflect intentional disabling.</li>
         <li><strong>Activity survey expired</strong> — Surveys that were not answered within 30 minutes; high count may indicate low engagement.</li>
@@ -190,7 +191,7 @@
       <h3>What each metric means</h3>
       <dl class="terms">
         <dt>n_participants</dt>
-        <dd>Number of participants with at least one record in the selected time window. Use in Methods: “Data from N participants were included.”</dd>
+        <dd>Number of participants with at least one record in the selected time window. Use in Methods: “Data from N participants were included.” If <code>config.env</code> has an <code>EXPECTED_IDS</code> line and some of those participants have no record, they are listed too and count as zeros in the per-collection means and SDs and in the percentages (the response rate leaves them out); the summary then says how many. For Methods, use the number of active participants shown at the top of the results.</dd>
         <dt>date_range</dt>
         <dd>The report time window (e.g. “last 7 days” or “2026-02-01 00:00 to 2026-02-08 23:59 MST”). Use in Methods to state the analysis period.</dd>
         <dt>response_rate_mean / response_rate_sd</dt>
@@ -249,7 +250,7 @@
         <dt>PA/EMA notifications arrived</dt>
         <dd>Count of <code>PA_EMA_new-notification</code> events (survey notifications delivered to the phone).</dd>
         <dt>daily timed EMA</dt>
-        <dd>Count of morning, afternoon, and evening survey triggers (<code>morning_survey_trigger</code>, <code>afternoon_survey_trigger</code>, <code>evening_survey_trigger</code>) in the time range.</dd>
+        <dd>Count of morning, afternoon, and evening survey triggers (<code>morning_survey_trigger</code>, <code>afternoon_survey_trigger</code>, <code>evening_survey_trigger</code>; in MotionPI 1.5: <code>notification_displayed_morning_survey</code>, <code>notification_displayed_afternoon_survey</code>, <code>notification_displayed_evening_survey</code>) in the time range.</dd>
         <dt>wristband disconnects / data collection disabled / activity survey expired / PA survey denied</dt>
         <dd>Counts of the corresponding log events. See <strong>Understanding log events</strong>.</dd>
         <dt>Battery alert columns</dt>

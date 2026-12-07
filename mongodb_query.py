@@ -101,7 +101,7 @@ ENMO_FIELD = "floatingPointValue"  # field name in userenmos for ENMO value (g)
 QUERIES = [
     {
         "name": "weekly_report_7d",
-        "db": "test",
+        "db": os.environ.get("MONGODB_DB") or "test",
         "collections": REPORT_COLLECTIONS,
         "action": "daily_report",
         "key": "participantID",
@@ -240,8 +240,9 @@ def _plot_daily_report_to_bytes(
     time_label="last 24h",
     out_basename="report",
     plot_type="bar",
+    title=None,
 ):
-    """Generate chart as PNG bytes. plot_type: 'bar' | 'line' | 'area' | 'horizontal_bar' | 'stacked'."""
+    """Generate chart as PNG bytes. title: replaces the default heading of the one-panel-per-collection chart. plot_type: 'bar' | 'line' | 'area' | 'horizontal_bar' | 'stacked'."""
     if not _HAS_MATPLOTLIB:
         return None, out_basename
     import io
@@ -309,7 +310,7 @@ def _plot_daily_report_to_bytes(
             ax.set_xlim(-0.5, n_p - 0.5)
             y_max = max(counts) * 1.05 if counts else 1
             ax.set_ylim(0, max(y_max, 1))
-        fig.suptitle(f"Active participants ({time_label}) — counts per collection", fontsize=13, fontweight=600, y=1.02)
+        fig.suptitle(title or f"Active participants ({time_label}) — counts per collection", fontsize=13, fontweight=600, y=1.02)
 
     plt.tight_layout()
     buf = io.BytesIO()

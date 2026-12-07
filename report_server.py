@@ -9,6 +9,7 @@ are configured via environment variables. See README.
 
 import base64
 import os
+import re
 import sys
 import traceback
 from datetime import datetime
@@ -65,6 +66,42 @@ HOST = os.environ.get("REPORT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("REPORT_PORT", "5050"))
 CORS_ORIGIN = os.environ.get("CORS_ORIGIN", "").strip()  # If set, allow this origin (e.g. * or https://app.example.com)
 REPORT_API_KEY = os.environ.get("REPORT_API_KEY", "").strip()  # If set, require X-API-Key header
+# Database to read. The default "test" keeps the old behaviour. A server for MotionPI 1.5 and later has its own
+# database: set MONGODB_DB (and the matching MONGODB_URI) in config.env.
+DB_NAME = (os.environ.get("MONGODB_DB") or "test").strip()
+
+_ID_RANGE_MAX = 500  # a range in config.env never expands to more IDs than this (guards against a typo)
+
+
+def _parse_id_list(raw):
+    """IDs from a config.env value: separated by commas, semicolons or spaces, in the order written, no duplicates.
+    A range such as study101-110 means study101 ... study110 (the same number of digits on both sides).
+    Anything that is not a valid range is kept as one ID exactly as written. Text after a # is a comment."""
+    out, seen = [], set()
+    for token in re.split(r"[,;\s]+", (raw or "").split("#", 1)[0].strip()):
+        if not token:
+            continue
+        ids = [token]
+        m = re.fullmatch(r"(.*?)(\d+)-(\d+)", token)
+        if m and len(m.group(2)) == len(m.group(3)):
+            first, last = int(m.group(2)), int(m.group(3))
+            if first <= last and last - first < _ID_RANGE_MAX:
+                width = len(m.group(2))
+                ids = [f"{m.group(1)}{i:0{width}d}" for i in range(first, last + 1)]
+        for pid in ids:
+            if pid not in seen:
+                seen.add(pid)
+                out.append(pid)
+    return out
+
+
+# Optional lists in config.env (both empty by default, which keeps the old behaviour):
+#   EXPECTED_IDS  the roster. These participants are always listed, with zeros when nothing has arrived from them in
+#                 the time window (in the data sources selected for the report). Without it, a participant whose
+#                 phone is off has no row at all.
+#   EXCLUDE_IDS   test phones. These IDs are left out of every table, chart and summary.
+EXCLUDE_IDS = _parse_id_list(os.environ.get("EXCLUDE_IDS"))
+EXPECTED_IDS = [pid for pid in _parse_id_list(os.environ.get("EXPECTED_IDS")) if pid not in set(EXCLUDE_IDS)]
 
 DB_CONNECT_ERROR_MSG = (
     "Could not connect to the database. Check MONGODB_URI in .env (local run) or config.env "
@@ -241,7 +278,7 @@ def run_report(
         coll_list = list(REPORT_COLLECTIONS)
 
     q = {
-        "db": "test",
+        "db": DB_NAME,
         "collections": coll_list,
         "key": "participantID",
         "filter": {},
@@ -287,7 +324,11 @@ def run_report(
         coll = db[coll_name]
         coll_filter = _get_filter_for_collection(q, coll_name)
         active_ids.update(coll.distinct(key, coll_filter))
-    participant_ids = sorted(active_ids)
+    # Step 1b: leave out the test IDs, and add the expected participants that sent nothing in this window (rows of zeros)
+    active_ids.difference_update(EXCLUDE_IDS)
+    silent_ids = sorted(pid for pid in EXPECTED_IDS if pid not in active_ids)
+    # key=str only when the roster adds IDs: a stray non-text ID in the data must not stop the report
+    participant_ids = sorted(active_ids.union(silent_ids), key=str) if silent_ids else sorted(active_ids)
     # Step 2: Counts per participant per collection
     table = {}
     for coll_name in collections:
@@ -316,6 +357,11 @@ def run_report(
                 table[pid]["non_wear_episodes"] = count
 
     # Step 2b: Log event counts (for compliance monitoring) when Logs is selected
+    # Daily timed EMA prompts: MotionPI 1.4 logged *_survey_trigger; MotionPI 1.5 logs the moment the prompt is shown as
+    # notification_displayed_<window>_survey. Both are counted, so either server works.
+    TIMED_EMA_EVENTS = ["morning_survey_trigger", "afternoon_survey_trigger", "evening_survey_trigger",
+                        "notification_displayed_morning_survey", "notification_displayed_afternoon_survey",
+                        "notification_displayed_evening_survey"]
     log_event_columns = [
         ("log_disconnects", "disconnect-wristband-to-app"),
         ("log_data_collection_disabled", "Data Collection Disabled"),
@@ -340,7 +386,7 @@ def run_report(
                     table[pid][col_key] = doc["count"]
         # Daily timed EMA: morning + afternoon + evening survey triggers (one column, summed)
         for doc in logs_coll.aggregate([
-            {"$match": {**logs_filter, "eventName": {"$in": ["morning_survey_trigger", "afternoon_survey_trigger", "evening_survey_trigger"]}}},
+            {"$match": {**logs_filter, "eventName": {"$in": TIMED_EMA_EVENTS}}},
             {"$group": {"_id": f"${key}", "count": {"$sum": 1}}},
         ]):
             pid = doc["_id"]
@@ -448,8 +494,15 @@ def run_report(
     if not include_phone_id:
         combined.discard("phone_id")
     out_coll_list = [c for c in REPORT_DISPLAY_ORDER if c in combined]
-    run_ts = datetime.now().strftime("%Y-%m-%d_%H%M")
-    return participant_ids, table, display_label, time_label, run_ts, out_coll_list
+    # "Generated" time on the page and in the CSV / chart file names: the report's time zone (the study's, America/Denver
+    # by default), not the clock of the computer the app runs on, so the same report reads the same everywhere.
+    try:
+        run_ts = datetime.now(ZoneInfo(timezone_name)).strftime("%Y-%m-%d_%H%M %Z").strip()
+    except Exception:
+        run_ts = datetime.now().strftime("%Y-%m-%d_%H%M")
+    # A phone whose first record arrived while this report was running has counts by now: it is not silent.
+    silent_ids = [pid for pid in silent_ids if not any(table.get(pid, {}).values())]
+    return participant_ids, table, display_label, time_label, run_ts, out_coll_list, silent_ids
 
 
 def _col_label(c):
@@ -507,9 +560,12 @@ def compute_study_summary(
     col_labels,
     collections_queried=None,
     response_rate_denominator_mode=DEFAULT_RESPONSE_RATE_DENOMINATOR_MODE,
+    n_expected_no_data=0,
 ):
     """
     Compute publication-ready summary stats from the report table.
+    n_expected_no_data: how many of participant_ids are expected participants (EXPECTED_IDS) with no record in the
+      window. They are part of every figure as zeros; when there are any, the export says so.
     collections_queried: list of collection keys actually included in the report (e.g. from run_report).
       For collections in REPORT_COLLECTIONS but not in collections_queried, mean/sd are not computed
       and "queried": False is set so the UI can show "Not queried" instead of 0.
@@ -590,7 +646,10 @@ def compute_study_summary(
 
     # Build export list: metric_name, value, description
     metrics_for_export = [
-        ("n_participants", str(n), "Number of participants with at least one record in the selected time window"),
+        ("n_participants", str(n), (
+            f"Number of participants listed: {n - n_expected_no_data} with at least one record in the selected time window, plus {n_expected_no_data} expected (EXPECTED_IDS in config.env) with none"
+            if n_expected_no_data else
+            "Number of participants with at least one record in the selected time window")),
         ("date_range", display_label, "Time window of the report (e.g. last 7 days or custom range)"),
         ("response_rate_denominator_mode", rr_mode, "Mode used for response-rate denominator"),
         ("response_rate_mean", str(response_rate_mean) if response_rate_mean is not None else "N/A", f"Mean EMA/survey response rate (submitted / {rr_denom_desc}) per participant"),
@@ -601,6 +660,11 @@ def compute_study_summary(
         ("n_no_or_minimal_data", str(n_no_data), "Number of participants with no location, ENMO, or survey records in window"),
         ("pct_no_or_minimal_data", str(pct_no_data) + "%", "Percent of participants with no/minimal data"),
     ]
+    if n_expected_no_data:
+        metrics_for_export.insert(1, (
+            "n_expected_no_data", str(n_expected_no_data),
+            "Expected participants (EXPECTED_IDS) with no record from the selected sources in the window; "
+            "they count as zeros in the per-collection means and SDs and in the percentages (the response rate leaves them out)"))
     for coll in data_collections:
         info = mean_sd_per_collection.get(coll, {})
         label = info.get("label", coll)
@@ -623,6 +687,7 @@ def compute_study_summary(
 
     return {
         "n_participants": n,
+        "n_expected_no_data": n_expected_no_data,
         "date_range": display_label,
         "response_rate_mean": response_rate_mean,
         "response_rate_sd": response_rate_sd,
@@ -706,7 +771,7 @@ def api_report():
     if last_days is not None and start_time is None and end_time is None:
         last_hours = None
     try:
-        participant_ids, table, display_label, time_label, run_ts, coll_list = run_report(
+        participant_ids, table, display_label, time_label, run_ts, coll_list, silent_ids = run_report(
             last_days=last_days,
             last_hours=last_hours,
             timezone_name=tz,
@@ -737,7 +802,7 @@ def api_report():
         return jsonify({"error": err_msg}), 500
     rows = table_to_rows(participant_ids, table, coll_list)
     # Human-readable filename: start with minutes, end with day hour minute MST (no Denver after MST)
-    generated_readable = run_ts[:10] + " " + run_ts[11:13] + "-" + run_ts[13:]  # YYYY-MM-DD HH-MM
+    generated_readable = run_ts[:10] + " " + run_ts[11:13] + "-" + run_ts[13:15]  # YYYY-MM-DD HH-MM (the zone stays out of file names)
     range_readable = display_label  # e.g. "2026-02-10 00:00 to Feb 15, 23:59 MST" or "last 24 hours"
     base_readable = f"report generated at {generated_readable} {range_readable}"
     csv_filename = base_readable + ".csv"
@@ -757,6 +822,7 @@ def api_report():
             time_label=display_label,
             out_basename="report",
             plot_type=plot_type,
+            title=(f"Activity by participant ({display_label}) — counts per collection" if silent_ids else None),
         )
     except Exception as e:
         traceback.print_exc()
@@ -768,6 +834,13 @@ def api_report():
         "participant_ids": participant_ids,
         "time_label": display_label,
         "run_timestamp": run_ts,
+        "database": DB_NAME,
+        # Expected participants (EXPECTED_IDS) with no record in the window: listed in the table with zeros
+        "silent_ids": silent_ids,
+        # Size of the roster (0 when config.env has no EXPECTED_IDS line), so the page can show that it is in effect
+        "expected_count": len(EXPECTED_IDS),
+        # Test IDs left out of this report (EXCLUDE_IDS), so the page can say that something is hidden
+        "excluded_ids": list(EXCLUDE_IDS),
         "csv_filename": csv_filename,
         "plot_filename": plot_filename,
         "plot_base64": plot_b64,
@@ -792,6 +865,7 @@ def api_report():
         col_labels,
         coll_list,
         response_rate_denominator_mode=response_rate_denominator_mode,
+        n_expected_no_data=len(silent_ids),
     )
     return jsonify(payload)
 

@@ -499,6 +499,7 @@
     }
     .results-quick-scan .quick-red { color: #b91c1c; font-weight: 700; }
     .results-quick-scan .quick-missing { color: #b45309; font-weight: 700; }
+    .meta-missing { color: #b45309; font-weight: 700; }
     .results-quick-scan .quick-battery { color: #047857; font-weight: 700; }
     .table-legend {
       font-size: 12px;
@@ -890,6 +891,9 @@
             <li>Open Terminal.</li>
             <li>Run this command (replace placeholders with your internal hosts/usernames):
               <code>ssh -J YOUR_USER@YOUR_BASTION_HOST -L 27017:127.0.0.1:27017 YOUR_USER@YOUR_DB_HOST</code>
+              <br>A second server (MotionPI 1.5 and later) has its own database and port. Use that port in the tunnel, for example:
+              <code>ssh -J YOUR_USER@YOUR_BASTION_HOST -L LOCAL_PORT:127.0.0.1:DB_PORT YOUR_USER@YOUR_DB_HOST</code>
+              and set <code>MONGODB_DB</code> with the matching <code>MONGODB_URI</code> in config.env.
             </li>
             <li>Complete your organization's authentication flow (password/MFA as required).</li>
             <li>Leave the terminal open and return here to click <strong>Run report</strong>.</li>
@@ -1159,8 +1163,17 @@
     function applyReportData(data) {
       document.getElementById('results').classList.add('visible');
       const n = (data.table && data.table.length) ? data.table.length - 1 : 0;
+      // silent_ids: expected participants (EXPECTED_IDS in config.env) with no record in this range; they are rows of zeros.
+      // excluded_ids: test IDs left out of the report (EXCLUDE_IDS in config.env).
+      const silentIds = Array.isArray(data.silent_ids) ? data.silent_ids : [];
+      const hiddenIds = Array.isArray(data.excluded_ids) ? data.excluded_ids : [];
+      const expectedCount = parseInt(data.expected_count, 10) || 0;  // size of the roster; 0 = no EXPECTED_IDS line
       document.getElementById('meta').innerHTML =
-        '<strong>' + n + ' active participants</strong> · ' + (data.time_label || '') + ' · Generated ' + (data.run_timestamp || '');
+        '<strong>' + Math.max(0, n - silentIds.length) + ' active participants</strong>' +
+        (silentIds.length ? ' · <span class="meta-missing">' + silentIds.length + (expectedCount ? ' of ' + expectedCount : '') + ' expected, no data from the selected sources in this range: ' + escapeHtml(silentIds.join(', ')) + '</span>'
+          : (expectedCount ? ' · all ' + expectedCount + ' expected participants have data' : '')) +
+        ' · ' + escapeHtml(data.time_label || '') + ' · Generated ' + escapeHtml(data.run_timestamp || '') + ' · Database ' + escapeHtml(data.database || 'test') +
+        (hiddenIds.length ? ' · Hidden test IDs: ' + escapeHtml(hiddenIds.join(', ')) : '');
       var tableSectionHeader = document.querySelector('.table-section-header');
       if (tableSectionHeader) tableSectionHeader.style.display = 'flex';
       var chartBtn = document.getElementById('sectionDlChart');
@@ -1268,6 +1281,10 @@
         plot_type_label: lastResponse.plot_type_label,
         chart_data: lastResponse.chart_data,
         study_summary: lastResponse.study_summary,
+        database: lastResponse.database,
+        silent_ids: lastResponse.silent_ids,
+        expected_count: lastResponse.expected_count,
+        excluded_ids: lastResponse.excluded_ids,
       };
       try {
         sessionStorage.setItem(SESSION_STORAGE_REPORT_KEY, JSON.stringify(copy));
@@ -1328,6 +1345,7 @@
         return;
       }
       const n = summary.n_participants;
+      const nExpectedNoData = summary.n_expected_no_data || 0;
       const rrMean = summary.response_rate_mean != null ? summary.response_rate_mean.toFixed(4) : 'N/A';
       const rrSd = summary.response_rate_sd != null ? summary.response_rate_sd.toFixed(4) : 'N/A';
       const rrOverall = summary.response_rate_overall != null ? (summary.response_rate_overall * 100).toFixed(2) + '%' : 'N/A';
@@ -1342,9 +1360,11 @@
         collectionsHtml += '<tr><td>' + escapeHtml(info.label || coll) + '</td><td class="' + cellClass + '">' + escapeHtml(String(meanStr)) + '</td><td class="' + (notQueried ? 'summary-not-queried' : '') + '">' + escapeHtml(String(sdStr)) + '</td></tr>';
       });
       var formula = {
-        n_participants: 'Count of participants with ≥1 record in the selected time window.',
+        n_participants: nExpectedNoData > 0
+          ? 'Participants listed: ' + (n - nExpectedNoData) + ' with ≥1 record in the selected time window, plus ' + nExpectedNoData + ' expected (EXPECTED_IDS in config.env) with none. The expected ones count as zeros in the means, SDs and percentages below (the response rate leaves them out).'
+          : 'Count of participants with ≥1 record in the selected time window.',
         date_range: 'Time window of the report (e.g. last 7 days, last 30 days, or custom range).',
-        response_rate_mean_sd: 'Per participant: submitted surveys ÷ (' + escapeHtml(summary.response_rate_denominator_description || 'daily timed EMA when available; otherwise PA/EMA notifications') + '), when denominator &gt; 0; then mean and sample SD across those participants.',
+        response_rate_mean_sd: 'Per participant: submitted surveys ÷ (' + escapeHtml(summary.response_rate_denominator_description || 'daily timed EMA when available; otherwise PA/EMA notifications') + '), when denominator > 0; then mean and sample SD across those participants.',
         response_rate_overall: 'Total submitted surveys ÷ total ' + escapeHtml(summary.response_rate_denominator_description || 'daily timed EMA when available; otherwise PA/EMA notifications') + ' over all participants.',
         red_flag: 'Count (and %) of participants with ≥1 red flag (wristband battery low for 1h+ between 9AM–10PM local).',
         no_minimal_data: 'Count (and %) of participants with 0 location, 0 ENMO, and 0 survey records in the window.',
@@ -1402,7 +1422,7 @@
       'activity survey expired': 'Count of Activity Survey Expired events (survey not answered within 30 min). High count may indicate low engagement.',
       'PA survey denied': 'Count of PA_denied events (participant answered No to the physical-activity prompt).',
       'PA/EMA notifications arrived': 'Count of PA_EMA_new-notification events: how many survey (PA-EMA) notifications were delivered to the participant\'s phone in the time range.',
-      'daily timed EMA': 'Count of daily timed survey triggers: morning_survey_trigger, afternoon_survey_trigger, and evening_survey_trigger events in the time range (EMA delivered to the participant\'s phone).',
+      'daily timed EMA': 'Count of daily timed survey triggers: morning_survey_trigger, afternoon_survey_trigger, and evening_survey_trigger events (MotionPI 1.4) or notification_displayed_morning_survey, _afternoon_survey and _evening_survey (MotionPI 1.5) in the time range (EMA delivered to the participant\'s phone).',
       'batteries': 'Number of battery level records (wristbands and phone) in the selected time range.',
       'left wristband, below 20% battery alerts': 'Count of records when the left wristband battery was below 20%. High counts may indicate the wristband was not charged regularly.',
       'right wristband, below 20% battery alerts': 'Count of records when the right wristband battery was below 20%. High counts may indicate the wristband was not charged regularly.',
@@ -1448,13 +1468,13 @@
       const colBatteryLeft = header.findIndex(h => h && (h.indexOf('battery alerts (left') !== -1 || h.indexOf('left wristband, below 20%') !== -1));
       const colBatteryRight = header.findIndex(h => h && (h.indexOf('battery alerts (right') !== -1 || h.indexOf('right wristband, below 20%') !== -1));
 
+      // Expected participants with no data (silent_ids from the server) always count and show as no-data rows.
+      const silentSet = new Set((lastResponse && Array.isArray(lastResponse.silent_ids)) ? lastResponse.silent_ids.map(String) : []);
       let redFlagCount = 0, noDataCount = 0, batteryAlertCount = 0;
       data.forEach(row => {
         if (colRedFlag >= 0 && (parseInt(row[colRedFlag], 10) || 0) > 0) redFlagCount++;
-        if (colDataCols.length > 0) {
-          const allZero = colDataCols.every(ci => { const v = row[ci]; return v === 0 || v === '0' || v === ''; });
-          if (allZero) noDataCount++;
-        }
+        const allZero = colDataCols.length > 0 && colDataCols.every(ci => { const v = row[ci]; return v === 0 || v === '0' || v === ''; });
+        if (allZero || silentSet.has(String(row[0]))) noDataCount++;
         const left = colBatteryLeft >= 0 ? parseInt(row[colBatteryLeft], 10) || 0 : 0;
         const right = colBatteryRight >= 0 ? parseInt(row[colBatteryRight], 10) || 0 : 0;
         if (left + right > 0) batteryAlertCount++;
@@ -1507,10 +1527,11 @@
         html += '<th class="th-draggable' + tipClass + '" data-col-index="' + idx + '" data-col-label="' + escapeAttr(h) + '" title="' + (tip ? escapeAttr(tip) : 'Drag to reorder') + '" draggable="true">' + escapeHtml(h) + '</th>';
       });
       html += '</tr></thead><tbody>';
-      visibleData.forEach(row => {
+      visibleData.forEach((row, rowIndex) => {
         const isRedFlag = colRedFlagVisible >= 0 && (parseInt(row[colRedFlagVisible], 10) || 0) > 0;
         const dataColIndices = visibleHeader.map((h, i) => dataColLabels.some(l => h && h.toLowerCase().indexOf(l) !== -1) ? i : -1).filter(i => i >= 0);
-        const isNoData = dataColIndices.length > 0 && dataColIndices.every(ci => { const v = row[ci]; return v === 0 || v === '0' || v === ''; });
+        const isNoData = (dataColIndices.length > 0 && dataColIndices.every(ci => { const v = row[ci]; return v === 0 || v === '0' || v === ''; }))
+          || silentSet.has(String(data[rowIndex][0]));
         const rowClass = (isRedFlag ? ' row-red-flag' : '') + (isNoData ? ' row-no-data' : '');
         html += '<tr class="' + rowClass.trim() + '">';
         row.forEach((cell, i) => {
